@@ -24,11 +24,7 @@ type Helper interface {
 	CreateKeycloakClientFromRealmRef(
 		ctx context.Context,
 		object helper.ObjectWithRealmRef,
-	) (*keycloakapi.KeycloakClient, error)
-	GetRealmNameFromRef(
-		ctx context.Context,
-		object helper.ObjectWithRealmRef,
-	) (string, error)
+	) (*keycloakapi.KeycloakClient, string, error)
 }
 
 const successRequeueTime = time.Minute * 10
@@ -59,7 +55,7 @@ func (r *ReconcileOrganization) SetupWithManager(mgr ctrl.Manager) error {
 // +kubebuilder:rbac:groups=v1.edp.epam.com,namespace=placeholder,resources=keycloakorganizations,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=v1.edp.epam.com,namespace=placeholder,resources=keycloakorganizations/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=v1.edp.epam.com,namespace=placeholder,resources=keycloakorganizations/finalizers,verbs=update
-// +kubebuilder:rbac:groups="",namespace=placeholder,resources=secrets,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",namespace=placeholder,resources=secrets,verbs=get
 
 // Reconcile is a loop for reconciling Organization object.
 func (r *ReconcileOrganization) Reconcile(ctx context.Context, request reconcile.Request) (result reconcile.Result, resultErr error) {
@@ -152,7 +148,7 @@ func migrateDomains(organization *keycloakApi.KeycloakOrganization) bool {
 func (r *ReconcileOrganization) initializeReconciliation(ctx context.Context, organization *keycloakApi.KeycloakOrganization) (*keycloakapi.KeycloakClient, string, bool, error) {
 	log := ctrl.LoggerFrom(ctx)
 
-	kClient, err := r.helper.CreateKeycloakClientFromRealmRef(ctx, organization)
+	kClient, realmName, err := r.helper.CreateKeycloakClientFromRealmRef(ctx, organization)
 	if err != nil {
 		if errors.Is(err, helper.ErrKeycloakRealmNotFound) {
 			if organization.GetDeletionTimestamp() != nil {
@@ -172,11 +168,6 @@ func (r *ReconcileOrganization) initializeReconciliation(ctx context.Context, or
 		}
 
 		return nil, "", false, fmt.Errorf("failed to create Keycloak client: %w", err)
-	}
-
-	realmName, err := r.helper.GetRealmNameFromRef(ctx, organization)
-	if err != nil {
-		return nil, "", false, fmt.Errorf("unable to get realm name from ref: %w", err)
 	}
 
 	return kClient, realmName, false, nil

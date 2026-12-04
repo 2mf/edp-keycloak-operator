@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -25,6 +26,7 @@ import (
 	"github.com/epam/edp-keycloak-operator/api/common"
 	keycloakApi "github.com/epam/edp-keycloak-operator/api/v1"
 	keycloakApiAlpha "github.com/epam/edp-keycloak-operator/api/v1alpha1"
+	"github.com/epam/edp-keycloak-operator/pkg/clusterref"
 	"github.com/epam/edp-keycloak-operator/pkg/destination"
 )
 
@@ -218,6 +220,9 @@ func TestHelper_SetRealmOwnerRef(t *testing.T) {
 						ObjectMeta: metav1.ObjectMeta{
 							Name: "realm",
 						},
+						Spec: keycloakApiAlpha.ClusterKeycloakRealmSpec{
+							AllowedNamespaces: ptr.To([]common.NamespaceName{testResourceName}),
+						},
 					}
 					group := &keycloakApi.KeycloakRealmGroup{
 						ObjectMeta: metav1.ObjectMeta{
@@ -261,6 +266,57 @@ func TestHelper_SetRealmOwnerRef(t *testing.T) {
 
 				require.NoError(t, err)
 				require.NotNil(t, metav1.GetControllerOf(group))
+			},
+		},
+		{
+			name: "ClusterKeycloakRealm does not list the namespace: denied, no owner reference",
+			fields: fields{
+				client: func(t *testing.T) client.Client {
+					realm := &keycloakApiAlpha.ClusterKeycloakRealm{
+						ObjectMeta: metav1.ObjectMeta{Name: "realm"},
+					}
+					group := &keycloakApi.KeycloakRealmGroup{
+						ObjectMeta: metav1.ObjectMeta{
+							Namespace: testResourceName,
+							Name:      testGroupName,
+						},
+						Spec: keycloakApi.KeycloakRealmGroupSpec{
+							RealmRef: common.RealmRef{
+								Kind: keycloakApiAlpha.ClusterKeycloakRealmKind,
+								Name: "realm",
+							},
+						},
+					}
+
+					return fake.NewClientBuilder().WithScheme(scheme).WithObjects(realm, group).Build()
+				},
+				enableOwnerRef: true,
+			},
+			args: args{
+				object: &keycloakApi.KeycloakRealmGroup{
+					ObjectMeta: metav1.ObjectMeta{
+						Namespace:       testResourceName,
+						Name:            testGroupName,
+						ResourceVersion: "999",
+					},
+					Spec: keycloakApi.KeycloakRealmGroupSpec{
+						RealmRef: common.RealmRef{
+							Kind: keycloakApiAlpha.ClusterKeycloakRealmKind,
+							Name: "realm",
+						},
+					},
+				},
+			},
+			wantErr: func(t require.TestingT, err error, _ ...any) {
+				require.ErrorIs(t, err, clusterref.ErrNamespaceNotAllowed)
+			},
+			want: func(t *testing.T, k8sCl client.Client) {
+				group := &keycloakApi.KeycloakRealmGroup{}
+				require.NoError(t, k8sCl.Get(context.Background(), types.NamespacedName{
+					Namespace: testResourceName,
+					Name:      testGroupName,
+				}, group))
+				require.Nil(t, metav1.GetControllerOf(group))
 			},
 		},
 		{
@@ -402,6 +458,7 @@ func TestHelper_SetRealmOwnerRef(t *testing.T) {
 				client:         k8sCl,
 				scheme:         scheme,
 				enableOwnerRef: tt.fields.enableOwnerRef,
+				clusterMode:    true,
 			}
 			err := h.SetRealmOwnerRef(context.Background(), tt.args.object)
 
@@ -409,156 +466,6 @@ func TestHelper_SetRealmOwnerRef(t *testing.T) {
 
 			if tt.want != nil {
 				tt.want(t, k8sCl)
-			}
-		})
-	}
-}
-
-func TestHelper_GetRealmNameFromRef(t *testing.T) {
-	scheme := runtime.NewScheme()
-	require.NoError(t, keycloakApi.AddToScheme(scheme))
-	require.NoError(t, keycloakApiAlpha.AddToScheme(scheme))
-
-	tests := []struct {
-		name     string
-		client   func(t *testing.T) client.Client
-		object   ObjectWithRealmRef
-		wantName string
-		wantErr  require.ErrorAssertionFunc
-	}{
-		{
-			name: "get realm name from KeycloakRealm",
-			client: func(t *testing.T) client.Client {
-				realm := &keycloakApi.KeycloakRealm{
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: testResourceName,
-						Name:      "realm-cr",
-					},
-					Spec: keycloakApi.KeycloakRealmSpec{
-						RealmName: "my-realm",
-					},
-				}
-
-				return fake.NewClientBuilder().WithScheme(scheme).WithObjects(realm).Build()
-			},
-			object: &keycloakApi.KeycloakRealmGroup{
-				ObjectMeta: metav1.ObjectMeta{
-					Namespace: testResourceName,
-					Name:      testGroupName,
-				},
-				Spec: keycloakApi.KeycloakRealmGroupSpec{
-					RealmRef: common.RealmRef{
-						Kind: keycloakApi.KeycloakRealmKind,
-						Name: "realm-cr",
-					},
-				},
-			},
-			wantName: "my-realm",
-			wantErr:  require.NoError,
-		},
-		{
-			name: "get realm name from ClusterKeycloakRealm",
-			client: func(t *testing.T) client.Client {
-				clusterRealm := &keycloakApiAlpha.ClusterKeycloakRealm{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: "cluster-realm",
-					},
-					Spec: keycloakApiAlpha.ClusterKeycloakRealmSpec{
-						RealmName: "cluster-my-realm",
-					},
-				}
-
-				return fake.NewClientBuilder().WithScheme(scheme).WithObjects(clusterRealm).Build()
-			},
-			object: &keycloakApi.KeycloakRealmGroup{
-				ObjectMeta: metav1.ObjectMeta{
-					Namespace: testResourceName,
-					Name:      testGroupName,
-				},
-				Spec: keycloakApi.KeycloakRealmGroupSpec{
-					RealmRef: common.RealmRef{
-						Kind: keycloakApiAlpha.ClusterKeycloakRealmKind,
-						Name: "cluster-realm",
-					},
-				},
-			},
-			wantName: "cluster-my-realm",
-			wantErr:  require.NoError,
-		},
-		{
-			name: "error when KeycloakRealm not found",
-			client: func(t *testing.T) client.Client {
-				return fake.NewClientBuilder().WithScheme(scheme).Build()
-			},
-			object: &keycloakApi.KeycloakRealmGroup{
-				ObjectMeta: metav1.ObjectMeta{
-					Namespace: testResourceName,
-					Name:      testGroupName,
-				},
-				Spec: keycloakApi.KeycloakRealmGroupSpec{
-					RealmRef: common.RealmRef{
-						Kind: keycloakApi.KeycloakRealmKind,
-						Name: "nonexistent",
-					},
-				},
-			},
-			wantErr: require.Error,
-		},
-		{
-			name: "error when ClusterKeycloakRealm not found",
-			client: func(t *testing.T) client.Client {
-				return fake.NewClientBuilder().WithScheme(scheme).Build()
-			},
-			object: &keycloakApi.KeycloakRealmGroup{
-				ObjectMeta: metav1.ObjectMeta{
-					Namespace: testResourceName,
-					Name:      testGroupName,
-				},
-				Spec: keycloakApi.KeycloakRealmGroupSpec{
-					RealmRef: common.RealmRef{
-						Kind: keycloakApiAlpha.ClusterKeycloakRealmKind,
-						Name: "nonexistent",
-					},
-				},
-			},
-			wantErr: require.Error,
-		},
-		{
-			name: "error on unknown realm kind",
-			client: func(t *testing.T) client.Client {
-				return fake.NewClientBuilder().WithScheme(scheme).Build()
-			},
-			object: &keycloakApi.KeycloakRealmGroup{
-				ObjectMeta: metav1.ObjectMeta{
-					Namespace: testResourceName,
-					Name:      testGroupName,
-				},
-				Spec: keycloakApi.KeycloakRealmGroupSpec{
-					RealmRef: common.RealmRef{
-						Kind: "UnknownKind",
-						Name: "some-realm",
-					},
-				},
-			},
-			wantErr: func(t require.TestingT, err error, _ ...any) {
-				require.Error(t, err)
-				require.Contains(t, err.Error(), "unknown realm kind: UnknownKind")
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			h := &Helper{
-				client: tt.client(t),
-				scheme: scheme,
-			}
-
-			got, err := h.GetRealmNameFromRef(context.Background(), tt.object)
-			tt.wantErr(t, err)
-
-			if err == nil {
-				assert.Equal(t, tt.wantName, got)
 			}
 		})
 	}
@@ -905,6 +812,9 @@ func TestHelper_SetKeycloakOwnerRef(t *testing.T) {
 						ObjectMeta: metav1.ObjectMeta{
 							Name: "cluster-keycloak",
 						},
+						Spec: keycloakApiAlpha.ClusterKeycloakSpec{
+							AllowedNamespaces: ptr.To([]common.NamespaceName{testResourceName}),
+						},
 					}
 					realm := &keycloakApi.KeycloakRealm{
 						ObjectMeta: metav1.ObjectMeta{
@@ -947,6 +857,89 @@ func TestHelper_SetKeycloakOwnerRef(t *testing.T) {
 				}, realm)
 
 				require.NoError(t, err)
+				require.NotNil(t, metav1.GetControllerOf(realm))
+			},
+		},
+		{
+			name: "ClusterKeycloak does not list the namespace: denied, no owner reference",
+			fields: fields{
+				client: func(t *testing.T) client.Client {
+					clusterKeycloak := &keycloakApiAlpha.ClusterKeycloak{
+						ObjectMeta: metav1.ObjectMeta{Name: "cluster-keycloak"},
+					}
+					realm := &keycloakApi.KeycloakRealm{
+						ObjectMeta: metav1.ObjectMeta{
+							Namespace: testResourceName,
+							Name:      testRealmName,
+						},
+						Spec: keycloakApi.KeycloakRealmSpec{
+							KeycloakRef: common.KeycloakRef{
+								Kind: keycloakApiAlpha.ClusterKeycloakKind,
+								Name: "cluster-keycloak",
+							},
+						},
+					}
+
+					return fake.NewClientBuilder().WithScheme(scheme).WithObjects(clusterKeycloak, realm).Build()
+				},
+				enableOwnerRef: true,
+			},
+			args: args{
+				object: &keycloakApi.KeycloakRealm{
+					ObjectMeta: metav1.ObjectMeta{
+						Namespace:       testResourceName,
+						Name:            testRealmName,
+						ResourceVersion: "999",
+					},
+					Spec: keycloakApi.KeycloakRealmSpec{
+						KeycloakRef: common.KeycloakRef{
+							Kind: keycloakApiAlpha.ClusterKeycloakKind,
+							Name: "cluster-keycloak",
+						},
+					},
+				},
+			},
+			wantErr: func(t require.TestingT, err error, _ ...any) {
+				require.ErrorIs(t, err, clusterref.ErrNamespaceNotAllowed)
+			},
+			want: func(t *testing.T, k8sCl client.Client) {
+				realm := &keycloakApi.KeycloakRealm{}
+				require.NoError(t, k8sCl.Get(context.Background(), types.NamespacedName{
+					Namespace: testResourceName,
+					Name:      testRealmName,
+				}, realm))
+				require.Nil(t, metav1.GetControllerOf(realm))
+			},
+		},
+		{
+			name: "ClusterKeycloakRealm is not checked against the ClusterKeycloak list",
+			fields: fields{
+				client: func(t *testing.T) client.Client {
+					clusterKeycloak := &keycloakApiAlpha.ClusterKeycloak{
+						ObjectMeta: metav1.ObjectMeta{Name: "cluster-keycloak"},
+						Spec: keycloakApiAlpha.ClusterKeycloakSpec{
+							AllowedNamespaces: ptr.To([]common.NamespaceName{}),
+						},
+					}
+					clusterRealm := &keycloakApiAlpha.ClusterKeycloakRealm{
+						ObjectMeta: metav1.ObjectMeta{Name: "cluster-realm"},
+						Spec:       keycloakApiAlpha.ClusterKeycloakRealmSpec{ClusterKeycloakRef: "cluster-keycloak"},
+					}
+
+					return fake.NewClientBuilder().WithScheme(scheme).WithObjects(clusterKeycloak, clusterRealm).Build()
+				},
+				enableOwnerRef: true,
+			},
+			args: args{
+				object: &keycloakApiAlpha.ClusterKeycloakRealm{
+					ObjectMeta: metav1.ObjectMeta{Name: "cluster-realm", ResourceVersion: "999"},
+					Spec:       keycloakApiAlpha.ClusterKeycloakRealmSpec{ClusterKeycloakRef: "cluster-keycloak"},
+				},
+			},
+			wantErr: require.NoError,
+			want: func(t *testing.T, k8sCl client.Client) {
+				realm := &keycloakApiAlpha.ClusterKeycloakRealm{}
+				require.NoError(t, k8sCl.Get(context.Background(), types.NamespacedName{Name: "cluster-realm"}, realm))
 				require.NotNil(t, metav1.GetControllerOf(realm))
 			},
 		},
@@ -1009,6 +1002,7 @@ func TestHelper_SetKeycloakOwnerRef(t *testing.T) {
 				client:         k8sCl,
 				scheme:         scheme,
 				enableOwnerRef: tt.fields.enableOwnerRef,
+				clusterMode:    true,
 			}
 			err := h.SetKeycloakOwnerRef(context.Background(), tt.args.object)
 

@@ -8,6 +8,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -63,7 +64,7 @@ func tlsTestHelper(t *testing.T, guard *destination.Guard, objects ...client.Obj
 	require.NoError(t, corev1.AddToScheme(s))
 
 	h, err := MakeHelper(fake.NewClientBuilder().WithScheme(s).WithObjects(objects...).Build(), s,
-		tlsTestOperatorNamespace, guard)
+		tlsTestOperatorNamespace, guard, EnableClusterMode(true))
 	require.NoError(t, err)
 
 	return h
@@ -90,10 +91,11 @@ func tlsTestClusterKeycloak(url, caCertPEM, tlsServerName string) []client.Objec
 		&keycloakAlpha.ClusterKeycloak{
 			ObjectMeta: metav1.ObjectMeta{Name: testKeycloakName},
 			Spec: keycloakAlpha.ClusterKeycloakSpec{
-				Url:           url,
-				Secret:        testKeycloakSecretName,
-				CACert:        tlsTestCACertRef(),
-				TLSServerName: common.TLSServerName(tlsServerName),
+				Url:               url,
+				Secret:            testKeycloakSecretName,
+				CACert:            tlsTestCACertRef(),
+				TLSServerName:     common.TLSServerName(tlsServerName),
+				AllowedNamespaces: ptr.To([]common.NamespaceName{defaultNamespace}),
 			},
 			Status: keycloakAlpha.ClusterKeycloakStatus{Connected: true},
 		},
@@ -117,6 +119,7 @@ func tlsTestClusterRealm() *keycloakAlpha.ClusterKeycloakRealm {
 		Spec: keycloakAlpha.ClusterKeycloakRealmSpec{
 			RealmName:          testResourceName,
 			ClusterKeycloakRef: testKeycloakName,
+			AllowedNamespaces:  ptr.To([]common.NamespaceName{defaultNamespace}),
 		},
 	}
 }
@@ -178,7 +181,7 @@ func TestCreateKeycloakClient_TLSServerNameReachesEveryPath(t *testing.T) {
 				return append(tlsTestKeycloak(url, caCertPEM, tlsServerName), tlsTestRealm(keycloakApi.KeycloakKind))
 			},
 			create: func(ctx context.Context, h *Helper) error {
-				_, err := h.CreateKeycloakClientFromRealmRef(ctx, tlsTestGroup(keycloakApi.KeycloakRealmKind))
+				_, _, err := h.CreateKeycloakClientFromRealmRef(ctx, tlsTestGroup(keycloakApi.KeycloakRealmKind))
 				return err
 			},
 		},
@@ -188,7 +191,7 @@ func TestCreateKeycloakClient_TLSServerNameReachesEveryPath(t *testing.T) {
 				return append(tlsTestClusterKeycloak(url, caCertPEM, tlsServerName), tlsTestClusterRealm())
 			},
 			create: func(ctx context.Context, h *Helper) error {
-				_, err := h.CreateKeycloakClientFromRealmRef(ctx, tlsTestGroup(keycloakAlpha.ClusterKeycloakRealmKind))
+				_, _, err := h.CreateKeycloakClientFromRealmRef(ctx, tlsTestGroup(keycloakAlpha.ClusterKeycloakRealmKind))
 				return err
 			},
 		},

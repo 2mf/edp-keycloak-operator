@@ -14,6 +14,7 @@ import (
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -47,6 +48,7 @@ import (
 	"github.com/epam/edp-keycloak-operator/internal/controller/keycloakrealmrolebatch"
 	"github.com/epam/edp-keycloak-operator/internal/controller/keycloakrealmuser"
 	webhookv1 "github.com/epam/edp-keycloak-operator/internal/webhook/v1"
+	"github.com/epam/edp-keycloak-operator/pkg/clusterref"
 	"github.com/epam/edp-keycloak-operator/pkg/destination"
 	"github.com/epam/edp-keycloak-operator/pkg/secretref"
 	"github.com/epam/edp-keycloak-operator/pkg/util"
@@ -222,6 +224,8 @@ func main() {
 		os.Exit(1)
 	}
 
+	clusterMode := ns == ""
+
 	cfg := ctrl.GetConfigOrDie()
 
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
@@ -234,6 +238,7 @@ func main() {
 		Cache: cache.Options{
 			DefaultNamespaces: map[string]cache.Config{ns: {}},
 		},
+		Client: managerClientOptions(),
 	})
 	if err != nil {
 		setupLog.Error(err, "unable to start manager")
@@ -274,6 +279,7 @@ func main() {
 		operatorNamespace,
 		destinationGuard,
 		helper.EnableOwnerRef(enableOwnerRef()),
+		helper.EnableClusterMode(clusterMode),
 	)
 	if err != nil {
 		setupLog.Error(err, "unable to configure controller helper")
@@ -351,7 +357,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if ns == "" {
+	if clusterMode {
 		if err = clusterkeycloak.NewReconcile(mgr.GetClient(), mgr.GetScheme(), h).
 			SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create clusterkeycloak controller")
@@ -385,17 +391,19 @@ func main() {
 			os.Exit(1)
 		}
 
-		if err := webhookv1.SetupKeycloakRealmWebhookWithManager(mgr, k8sClient); err != nil {
+		refs := clusterref.New(k8sClient, operatorNamespace, clusterref.EnableClusterMode(clusterMode))
+
+		if err := webhookv1.SetupKeycloakRealmWebhookWithManager(mgr, k8sClient, refs); err != nil {
 			setupLog.Error(err, "unable to create webhook", "webhook", "KeycloakRealm")
 			os.Exit(1)
 		}
 
-		if err := webhookv1.SetupKeycloakClientWebhookWithManager(mgr); err != nil {
+		if err := webhookv1.SetupKeycloakClientWebhookWithManager(mgr, refs); err != nil {
 			setupLog.Error(err, "unable to create webhook", "webhook", "KeycloakClient")
 			os.Exit(1)
 		}
 
-		if err := webhookv1.SetupKeycloakRealmGroupWebhookWithManager(mgr, k8sClient); err != nil {
+		if err := webhookv1.SetupKeycloakRealmGroupWebhookWithManager(mgr, k8sClient, refs); err != nil {
 			setupLog.Error(err, "unable to create webhook", "webhook", "KeycloakRealmGroup")
 			os.Exit(1)
 		}
@@ -435,6 +443,22 @@ func main() {
 	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
+	}
+}
+
+// managerClientOptions sets the manager client to read Secrets, ConfigMaps, ClusterKeycloaks and
+// ClusterKeycloakRealms from the API server.
+// Requires get on them; list and watch are not used.
+func managerClientOptions() client.Options {
+	return client.Options{
+		Cache: &client.CacheOptions{
+			DisableFor: []client.Object{
+				&corev1.Secret{},
+				&corev1.ConfigMap{},
+				&keycloakApi1alpha1.ClusterKeycloak{},
+				&keycloakApi1alpha1.ClusterKeycloakRealm{},
+			},
+		},
 	}
 }
 
